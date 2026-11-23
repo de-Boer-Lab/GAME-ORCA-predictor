@@ -50,17 +50,31 @@ def check_seqs_specifications(sequences, json_return_error_model):
     - No empty sequences
     """
     valid_bases = {"A", "T", "C", "G", "N"}
+    max_length = 1000000
     for seq_id, seq in sequences.items():
         if not seq:
             json_return_error_model["prediction_request_failed"].append(
                 f"sequence '{seq_id}' is empty"
             )
         
+        if len(seq) > max_length:
+            json_return_error_model["prediction_request_failed"].append(
+                f"sequence '{seq_id}' has length {len(seq)}, which exceeds expected ORCA (1M) length of {max_length}.")
+
         invalid_chars = set(seq.upper()) - valid_bases
         if invalid_chars:
             json_return_error_model['prediction_request_failed'].append(
                 f"sequence '{seq_id}' has invalid character(s): {invalid_chars}"
             )
+
+        # ORCA predicts in 4 kb bins, and we require the returned matrix to align
+        # exactly with the sequence that was requested. A sequence that is not a whole
+        # number of bins would leave a partial bin at the end, so the matrix would cover
+        # slightly less than what was asked for with no way to say which part was lost.
+        # Rejecting is safer than returning a matrix whose coordinates are approximate.
+        if len(seq) % 4000 != 0:
+            json_return_error_model["prediction_request_failed"].append(
+                f"sequence '{seq_id}' has length {len(seq)}, which is not a multiple of ORCA's 4000 bp bin size; the trailing {len(seq) % 4000} bases would be dropped.")
     
     return json_return_error_model
 
@@ -135,12 +149,10 @@ def check_prediction_task_name(prediction_tasks, json_return_error):
 
 def check_prediction_task_type(prediction_tasks, json_return_error):
     """
-    For ORCA, we support conformation_chromatin (plus any binding_* if ever used).
+    Validate GAME API prediction task
     """
-    prediction_task_options = ["conformation_chromatin"]
 
     for prediction_task in prediction_tasks:
-        print(prediction_task)
         t = prediction_task.get('type')
 
         if isinstance(t, list):
@@ -151,8 +163,9 @@ def check_prediction_task_type(prediction_tasks, json_return_error):
             json_return_error['bad_prediction_request'].append("'type' value should be a string")
             continue
 
-        # Allow exact types and binding_* family if needed
-        if t in prediction_task_options or t.startswith('binding_'):
+        # Validate against the GAME type vocabulary; ORCA's own capability
+        # check (conformation_chromatin only) happens in predictor_RestAPI.py
+        if t in ["accessibility", "expression"] or t.startswith(('binding_', 'expression_', 'conformation_')):
             continue
         else:
             json_return_error['bad_prediction_request'].append(
@@ -211,11 +224,13 @@ def check_prediction_task_scale(prediction_tasks, json_return_error):
 def check_prediction_ranges(prediction_ranges, json_return_error):
     """
     Checks that prediction_ranges are formatted correctly.
-    Now includes checks for positive integers and start <= end.
-    
-    NOTE: Out-of-bounds checks are performed in preprocess_data() after
-    flanking sequences are applied, since prediction_ranges indices
-    refer to the flanked sequence.
+    Includes checks for non-negative integers and start < end.
+
+    NOTE: ORCA does not currently support prediction_ranges at all -- non-empty
+    ranges are rejected in predictor_RestAPI.py before preprocess_data runs.
+    These format checks still apply, since a request may legitimately send empty
+    ranges (e.g. {'seq1': []}). The out-of-bounds check in preprocess_data is
+    commented out until ranges are supported.
     """
     for key, value in prediction_ranges.items():
         
@@ -245,14 +260,14 @@ def check_prediction_ranges(prediction_ranges, json_return_error):
         
         if start < 0 or end < 0:
             json_return_error['bad_prediction_request'].append(
-                f"Invalid range for '{key}' in 'prediction_ranges': indices must be positive. "
+                f"Invalid range for '{key}' in 'prediction_ranges': indices must be non-negative. "
                 f"Received [{start}, {end}]"
             )
             
-        if start > end:
+        if start >= end:
             json_return_error['bad_prediction_request'].append(
                 f"Invalid range for '{key}' in 'prediction_ranges': start index ({start}) "
-                f"cannot be greater than end index ({end}). Received [{start}, {end}]"
+                f"must be less than end index ({end}). Received [{start}, {end}]"
             )
     
     return json_return_error

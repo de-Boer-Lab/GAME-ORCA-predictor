@@ -1,9 +1,10 @@
 {
   "model": "Orca 1M",
+  "bin_size": 4000,
   "game_schema_version": "1.0",
   "publication" : "Zhou, J. 2022",
-  "features": ["chromatin_conformation"],
-  "cell_types" : ["H1-ESC"],
+  "features": ["conformation_chromatin", "conformation_chromatin"],
+  "cell_types" : ["H1-ESC", "HFF"],
   "species": ["homo_sapiens"],
   "container_authors": "Grey Guo with edits from Ishika Luthra",
   "model_authors": "Jian Zhou",

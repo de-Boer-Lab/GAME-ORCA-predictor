@@ -98,9 +98,6 @@ def predict():
         # Validate high-level schema; raises APIError on problems
         validate_request_payload(evaluator_request)
 
-        # Preprocess sequences (flanks, prediction_ranges, etc.)
-        # sequences: dict {seq_id: dna_string}
-        sequences = preprocess_data(evaluator_request)
         readout_type = evaluator_request.get('readout')
 
         # For ORCA we *only* support interaction_matrix
@@ -113,10 +110,11 @@ def predict():
         for task in evaluator_request['prediction_tasks']:
             if task.get('type').lower() not in ["conformation_chromatin"]:
                 raise PredictionFailedError(
-                    f"ORCA only supports readout = 'conformation_chromatin'. "
-                    f"Received readout = '{task.get('type')}'."
+                    f"ORCA only supports prediction type = 'conformation_chromatin'. "
+                    f"Received prediction type = '{task.get('type')}'."
                 )
-                
+
+     
         # TODO: Implement support for prediction_ranges for interaction_matrix readout type.
         # For now, reject requests that include non-empty prediction_ranges, 
         # since we don't want to silently ignore them.
@@ -126,44 +124,64 @@ def predict():
                 f"ORCA currently does not support prediction_ranges. "
                 f"Please send the request without prediction_ranges or with empty prediction_ranges (e.g. {{'seq1': [], 'seq2': []}})."
             )
-            
-
-        # ---- Run ORCA ----
-        # orca_prediction expects a dict {seq_id: dna_string}
-        orca_preds = orca_prediction(sequences)  # returns {seq_id: np.ndarray (250x250)}
-
-        #Run a quick check here to see if the Evaluator can receive msgpack-numpy
-        accept_header = request.headers.get("Accept", "").lower()
-        if "application/msgpack-numpy" in accept_header:
-            orca_preds_serializable = orca_preds
-        else:  
-            # Convert numpy arrays -> Python lists so MsgPack/JSON can serialize them
-            orca_preds_serializable = {
-                k: v.tolist() for k, v in orca_preds.items()
-            }
+        
+        # Preprocess sequences (flanks, prediction_ranges, etc.)
+        # sequences: dict {seq_id: dna_string}
+        sequences = preprocess_data(evaluator_request)
 
         # ---- Assemble response ----
-        json_return = {'prediction_tasks': []}
+        json_return = {
+                'predictor_name': PREDICTOR_NAME,
+                "bin_size": 4000,
+                # Prediction task is an array of objects for all requested tasks
+                "prediction_tasks": [],
+        }
+
+        # Cache model outputs per *resolved* cell type so repeated tasks on the
+        # same cell type don't re-run the forward pass. Key on the resolved model
+        # ("HFF" vs "H1-ESC"), not the requested string, since orca_model maps
+        # anything != "HFF" to the H1-ESC model.
+        prediction_cache = {}  # resolved cell type -> (preds dict, cell_type_actual)
+ 
+        # Determine serialization once; it doesn't change between tasks.
+        accept_header = request.headers.get("Accept", "").lower()
+        send_numpy = "application/msgpack-numpy" in accept_header
 
         for task in evaluator_request['prediction_tasks']:
-            json_return['prediction_tasks'].append({
-                'name': task['name'],
+            requested_cell_type = task['cell_type']
+            resolved_cell_type = "HFF" if requested_cell_type.upper() == "HFF" else "H1-ESC"
 
-                'type_requested': task['type'],
-                'type_actual': ['HI-C'],
+            if resolved_cell_type in prediction_cache:
+                print("Predictions for this cell type have already been made")
+                orca_preds, cell_type_actual = prediction_cache[resolved_cell_type]
+            else:
+                print("Making predictions for current prediction task")
+                # orca_prediction expects a dict {seq_id: dna_string}
+                orca_preds, cell_type_actual = orca_prediction(sequences, requested_cell_type)
+                prediction_cache[resolved_cell_type] = (orca_preds, cell_type_actual)
+ 
+            # msgpack-numpy sends arrays as-is; otherwise convert to lists for JSON/msgpack
+            if send_numpy:
+                orca_preds_serializable = orca_preds
+            else:
+                orca_preds_serializable = {k: v.tolist() for k, v in orca_preds.items()}
 
-                'cell_type_requested': task['cell_type'],
-                'cell_type_actual': 'H1-ESC',
-
-                'scale_prediction_requested': task.get('scale', None),
-                'scale_prediction_actual': 'log',
-
+            current_prediction_task = {
+                "name": task["name"],
+                "type_requested": task['type'],
+                "type_actual": ['hi-c'], 
+                "cell_type_requested": task['cell_type'],
+                "cell_type_actual": cell_type_actual, 
                 'species_requested': task['species'],
                 'species_actual': 'homo_sapiens',
-
+                'scale_prediction_requested': task.get('scale', None),
+                'scale_prediction_actual': 'log',
                 # dict: seq_id -> list[list[float]]
                 'predictions': orca_preds_serializable
-            })
+            }
+
+            json_return["prediction_tasks"].append(current_prediction_task)
+
 
         # Success: encode based on Accept header (JSON or MsgPack)
         return encode_response(
