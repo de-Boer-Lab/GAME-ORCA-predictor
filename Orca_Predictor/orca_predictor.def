@@ -101,7 +101,7 @@ From: python:3.13-slim
 
     Run the container
     ```
-    apptainer run orca_predictor.sif HOST PORT
+    apptainer run --nv orca_predictor.sif HOST PORT
     ```
 
     Details:
@@ -115,7 +115,7 @@ From: python:3.13-slim
 
     Example Command:
     ```
-    apptainer run predictor.sif 172.xx.xx.xxx 5000
+    apptainer run --nv orca_predictor.sif 172.xx.xx.xxx 5000
     ```
 
     Arguments:

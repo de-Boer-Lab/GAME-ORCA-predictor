@@ -85,19 +85,21 @@ def preprocess_data(payload):
     # the logic to apply the prediction ranges to the output matrices.
     
     # # Check prediction ranges
+    # errors = {'prediction_request_failed': []}
+    # errors = check_seqs_specifications(sequences, errors)
     # if 'prediction_ranges' in payload:
     #     for seq_id, pr in payload['prediction_ranges'].items():
     #         if pr: # Only process non-empty ranges
     #             start, end = pr
+    #             seq_len = len(sequences[seq_id])
 
-    #             if start >= len(sequences[seq_id]) or end >= len(sequences[seq_id]):
-    #                 err_msg = (
-    #                     f"Invalid range for '{seq_id}': index is out of bounds. "
-    #                     f"The maximum valid index for a sequence of length "
-    #                     f"{len(sequences[seq_id])} is {len(sequences[seq_id]) - 1}."
-    #                 )
+    #             if start >= seq_len or end > seq_len:
+    #                 # Handle the empty sequence case for a clean message
+    #                 if seq_len == 0:
+    #                     err_msg = f"Invalid range for '{seq_id}': cannot specify a range for a non-existent or empty sequence."
+    #                 else:
+    #                     err_msg = f"Invalid range for '{seq_id}': index is out of bounds. For a sequence of length {seq_len}, start must be < {seq_len} and end must be <= {seq_len}."                   
     #                 errors['prediction_request_failed'].append(err_msg)
-
     if any(errors.values()):
         flagged_errors = [msg for sublist in errors.values() for msg in sublist]
         raise PredictionFailedError(flagged_errors)

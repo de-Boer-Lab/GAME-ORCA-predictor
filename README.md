@@ -20,10 +20,10 @@ Unlike sequence-scoring Predictors that return a scalar (`point`) or a per-base 
 
 ## What it predicts
 
-- **Model variant:** Orca **1 Mb** model, `h1esc_1m` (H1-ESC).
-- **Input:** a 1,000,000 bp (1 Mb) DNA sequence per `seq_id`, one-hot encoded with `selene_sdk`. Sequences shorter/longer than the models preferred length can result in unpredictable results. 
+- **Model variants:** Orca **1 Mb** models `h1esc_1m` (H1-ESC) and `hff_1m` (HFF).
+- **Input:** a 1,000,000 bp (1 Mb) DNA sequence per `seq_id` (after any flanks are added), one-hot encoded with `selene_sdk`. Sequences longer than 1,000,000 bp, or whose length is not a multiple of 4,000 bp (one bin), are rejected. Shorter sequences are accepted but are outside the length the model was trained on, so results may be unreliable.
 - **Output:** a **250 × 250** contact matrix per sequence. The 1 Mb window is binned into 250 bins, giving **4 kb resolution** (1,000,000 bp ÷ 250). Values are predicted **log** fold-over-background contact scores.
-- **Cell type:** H1-ESC · **Species:** *Homo sapiens* (hg38).
+- **Cell types:** H1-ESC and HFF. A task requesting `HFF` uses the HFF model; any other cell type uses the H1-ESC model and is reported as `cell_type_actual: "H1-ESC"`. · **Species:** *Homo sapiens* (hg38).
 
 > The model always returns log-scale values, so `scale_prediction_actual` is reported as `"log"` regardless of the `scale` requested in the task.
 
@@ -34,12 +34,12 @@ Unlike sequence-scoring Predictors that return a scalar (`point`) or a per-base 
 | Field | Supported value(s) | Notes |
 |---|---|---|
 | `readout` | `interaction_matrix` | `point` / `track` are rejected at `/predict`. |
-| `type` (per task) | `conformation_chromatin` | Reported back as `type_actual: ["HI-C"]`. |
-| `cell_type` (per task) | `H1-ESC` | |
-| `species` (per task) | `homo_sapiens` | |
+| `type` (per task) | `conformation_chromatin` | Reported back as `type_actual: ["hi-c"]`. |
+| `cell_type` (per task) | `H1-ESC`, `HFF` | `HFF` (case-insensitive) uses the HFF model; any other value uses the H1-ESC model and is reported as `cell_type_actual: "H1-ESC"`. |
+| `species` (per task) | `homo_sapiens` | Not checked; predictions are always human and reported as `species_actual: "homo_sapiens"`. |
 | `scale` (per task, optional) | `log` / `linear` | Echoed in the response; actual output is always `log`. |
 | `prediction_ranges` | **Not supported** | Non-empty ranges are rejected (see [Limitations](#limitations)). |
-| `upstream_seq` / `downstream_seq` | optional strings | Appended to each sequence before encoding. |
+| `upstream_seq` / `downstream_seq` | optional strings | Appended to each sequence before encoding; they count toward the length checks. |
 
 
 ---
@@ -47,10 +47,12 @@ Unlike sequence-scoring Predictors that return a scalar (`point`) or a per-base 
 ## Run the predictor
 
 ```bash
-apptainer run orca_predictor.sif <HOST> <PORT>
+apptainer run --nv orca_predictor.sif <HOST> <PORT>
 # e.g.
-apptainer run orca_predictor.sif 172.16.47.244 5000
+apptainer run --nv orca_predictor.sif 172.16.47.244 5000
 ```
+
+`--nv` exposes the GPU to the container. Without it the Predictor still runs, but on CPU (it uses CUDA only if `torch.cuda.is_available()`).
 
 In dev mode the Predictor names itself `ORCA_1M_dev`; inside the container it auto-versions from the Apptainer build date (e.g. `ORCA_1M_20251128-180629_PST`).
 
@@ -58,13 +60,14 @@ In dev mode the Predictor names itself `ORCA_1M_dev`; inside the container it au
 
 ## Build the container
 
-The Apptainer definition (`predictor.def`) builds everything: Miniconda + `mamba`, the `orca_env` environment, PyTorch (CUDA 11.8), a custom Selene fork, the Orca repo, and the Orca model weights + hg38 reference downloaded from Zenodo.
+The Apptainer definition (`orca_predictor.def`) builds everything: Miniconda + `mamba`, the `orca_env` environment, PyTorch (CUDA 11.8), a custom Selene fork, the Orca repo, and the Orca model weights + hg38 reference downloaded from Zenodo.
 
-Expected host layout (the `%files` section copies `../Orca_Predictor` into the image):
+Expected host layout (the `%files` section copies each Predictor file from the current directory, so build from inside `Orca_Predictor/`):
 
 ```
 Orca_Predictor/
-├── predictor.def
+├── orca_predictor.def
+├── README.md                      # technical notes (not copied into the image)
 ├── predictor_RestAPI.py
 ├── orca_model.py
 ├── config.py
@@ -77,7 +80,8 @@ Orca_Predictor/
 Build:
 
 ```bash
-apptainer build orca_predictor.sif predictor.def
+cd Orca_Predictor
+apptainer build orca_predictor.sif orca_predictor.def
 ```
 
 ---
@@ -123,17 +127,18 @@ If the Evaluator's `Accept` header includes `application/msgpack-numpy`, the 250
 ```json
 {
   "predictor_name": "ORCA_1M_20251128-180629_PST",
+  "bin_size": 4000,
   "prediction_tasks": [
     {
       "name": "chr8_region",
       "type_requested": "conformation_chromatin",
-      "type_actual": ["HI-C"],
+      "type_actual": ["hi-c"],
       "cell_type_requested": "H1-ESC",
       "cell_type_actual": "H1-ESC",
-      "scale_prediction_requested": "log",
-      "scale_prediction_actual": "log",
       "species_requested": "homo_sapiens",
       "species_actual": "homo_sapiens",
+      "scale_prediction_requested": "log",
+      "scale_prediction_actual": "log",
       "predictions": {
         "seq1": [[0.12, -0.03, ...], ...]
       }
@@ -157,14 +162,14 @@ Errors are always returned as JSON, regardless of the `Accept` header, in the fo
 | HTTP | `error_key` | When |
 |---|---|---|
 | 400 | `bad_prediction_request` | Malformed payload — missing mandatory keys, unrecognized `readout`/`type`, bad `prediction_ranges` format. |
-| 422 | `prediction_request_failed` | Request is well-formed but Orca can't fulfill it — unsupported readout/type at runtime, non-empty `prediction_ranges`, empty sequences, or invalid bases (anything outside `A/T/C/G/N`). |
+| 422 | `prediction_request_failed` | Request is well-formed but Orca can't fulfill it — unsupported readout/type at runtime, non-empty `prediction_ranges`, empty sequences, invalid bases (anything outside `A/T/C/G/N`), sequences longer than 1,000,000 bp, or sequence lengths that are not a multiple of 4,000 bp. Length checks apply after flanks are added. |
 | 500 | `server_error` | Unexpected backend failure. |
 
 ---
 
 ## Limitations and future work
 
-- **Single cell type / scale.** This container serves only the 1 Mb H1-ESC model. Other Orca scales (up to whole-chromosome) and cell types (e.g. HFF) are not exposed.
+- **1 Mb scale, two cell types.** This container serves only the 1 Mb models for H1-ESC and HFF. Other Orca scales (up to whole-chromosome) are not exposed, and any cell type other than HFF falls back to the H1-ESC model.
 - **`prediction_ranges` not yet supported.** Requests with non-empty ranges are rejected. 
 - **No `linear` conversion.** Even when `scale: "linear"` is requested, the returned values remain log-scale.
 
@@ -176,4 +181,4 @@ If you use this Predictor, please cite both the GAME framework and the underlyin
 
 > Zhou, J. (2022). Sequence-based modeling of three-dimensional genome architecture from kilobase to chromosome scale. *Nature Genetics* 54, 725–734.
 
-See `Orca_Predictor.technical.md` for the design rationale behind the `interaction_matrix` readout and the `msgpack-numpy` response path.
+See [`Orca_Predictor/README.md`](Orca_Predictor/README.md) for the design rationale behind the `interaction_matrix` readout and the `msgpack-numpy` response path.
